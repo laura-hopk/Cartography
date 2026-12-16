@@ -15,6 +15,7 @@ import { renderMapDocument } from '../engine/renderer';
 import { filterProjects, formatRelativeTime } from '../engine/projectLibrary';
 import { parseProjectJson } from '../engine/exportMath';
 import { MapDocument } from '../types/map';
+import { BrandMark } from './BrandMark';
 
 interface MapPreviewCanvasProps {
   doc: MapDocument;
@@ -124,18 +125,21 @@ export const HomeGallery: React.FC<HomeGalleryProps> = ({
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#141417] text-[#F4F2ED] overflow-hidden">
-      {/* Top Bar — Clean single-row brand + primary New Map CTA */}
-      <header className="h-14 shrink-0 bg-[#18181B] border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-4 select-none">
-        <div className="flex items-baseline gap-3 min-w-0">
-          <span
-            className="text-xl font-semibold tracking-wide text-[#F4F2ED] whitespace-nowrap shrink-0"
-            style={{ fontFamily: 'var(--font-display)' }}
-          >
-            Cartograph
-          </span>
-          <span className="hidden sm:inline text-xs text-[#8E8A82] whitespace-nowrap">
-            Atlas Studio
-          </span>
+      {/* Top Bar — Generous tablet top clearance + Brand Emblem + New Map CTA */}
+      <header className="shrink-0 bg-[#18181B] border-b border-white/10 px-4 sm:px-6 pt-[calc(env(safe-area-inset-top,0px)+20px)] [@media(pointer:coarse)]:pt-[calc(env(safe-area-inset-top,0px)+28px)] pb-3 flex items-center justify-between gap-4 select-none">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <BrandMark size={28} />
+          <div className="flex items-baseline gap-2.5 min-w-0">
+            <span
+              className="text-xl font-semibold tracking-wide text-[#F4F2ED] whitespace-nowrap shrink-0"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              Cartograph
+            </span>
+            <span className="hidden sm:inline text-xs text-[#8E8A82] whitespace-nowrap">
+              Atlas Studio
+            </span>
+          </div>
         </div>
 
         <button
@@ -197,7 +201,7 @@ export const HomeGallery: React.FC<HomeGalleryProps> = ({
                 ))}
               </select>
 
-              {/* Import Project JSON */}
+              {/* Import Saved Map File */}
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -209,7 +213,7 @@ export const HomeGallery: React.FC<HomeGalleryProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".json,application/json"
+                accept=".cartograph,.json,application/json"
                 onChange={handleImportFile}
                 className="hidden"
               />
@@ -227,7 +231,7 @@ export const HomeGallery: React.FC<HomeGalleryProps> = ({
               </h2>
               <p className="text-sm text-[#9C988F] mt-2 leading-relaxed">
                 Start a fresh continent from blank parchment, pick a starter world,
-                or import a saved project file.
+                or import a saved map file.
               </p>
               <div className="mt-6 flex items-center justify-center gap-3">
                 <button
@@ -244,7 +248,7 @@ export const HomeGallery: React.FC<HomeGalleryProps> = ({
                   className="h-11 px-4 rounded-xl bg-[#202026] hover:bg-white/8 border border-white/10 text-sm font-medium text-[#D4D0C8] inline-flex items-center gap-2 transition-colors"
                 >
                   <Upload className="w-4 h-4" />
-                  <span>Import JSON</span>
+                  <span>Import Map</span>
                 </button>
               </div>
             </div>
@@ -415,8 +419,8 @@ export const HomeGallery: React.FC<HomeGalleryProps> = ({
                             <button
                               type="button"
                               onClick={() => onExportProjectJson(project)}
-                              aria-label={`Download JSON backup for ${project.title}`}
-                              title="Download .cartograph.json"
+                              aria-label={`Download map backup for ${project.title}`}
+                              title="Download map backup"
                               className="w-10 h-10 rounded-lg flex items-center justify-center text-[#A8A49B] hover:text-white hover:bg-white/8 transition-colors"
                             >
                               <Download className="w-4 h-4" />

@@ -85,8 +85,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, onClose, doc }) 
       if (options.format === 'json') {
         const json = serializeProjectJson(doc);
         const blob = new Blob([json], { type: 'application/json' });
-        triggerDownload(blob, `${baseName}.cartograph.json`);
-        setStatusMessage(`Saved layered project ${baseName}.cartograph.json`);
+        triggerDownload(blob, `${baseName}.cartograph`);
+        setStatusMessage(`Saved editable map backup (${baseName}.cartograph).`);
         setExporting(false);
         return;
       }

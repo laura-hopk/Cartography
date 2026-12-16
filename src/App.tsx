@@ -134,7 +134,7 @@ export default function App() {
       color: '#2A1F16',
       roughness: initialBrush.defaultRoughness,
       spacing: initialBrush.defaultSpacing,
-      stabilization: 0.35,
+      stabilization: 0.16,
       pressureSize: initialBrush.pressureSize,
       pressureOpacity: initialBrush.pressureOpacity,
       tiltShading: initialBrush.tiltShading,
@@ -164,11 +164,11 @@ export default function App() {
     letterSpacing: 2,
   });
 
-  // Persist project library whenever projects list updates
+  // Persist project library whenever projects list updates (debounced so rapid pen strokes never stall)
   useEffect(() => {
     const timer = window.setTimeout(() => {
       saveProjectLibraryToStorage(projects);
-    }, 250);
+    }, 800);
     return () => window.clearTimeout(timer);
   }, [projects]);
 
@@ -180,7 +180,7 @@ export default function App() {
     if (view !== 'editor') return;
     const timer = window.setTimeout(() => {
       setProjects((prev) => upsertProjectInLibrary(prev, doc));
-    }, 300);
+    }, 800);
     return () => window.clearTimeout(timer);
   }, [doc, view]);
 
@@ -315,12 +315,12 @@ export default function App() {
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/(^-|-$)/g, '') || 'fantasy-map';
       link.href = url;
-      link.download = `${safeName}.cartograph.json`;
+      link.download = `${safeName}.cartograph`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showNotice(`Downloaded "${safeName}.cartograph.json"`);
+      showNotice(`Saved backup for "${project.title}"`);
     },
     [showNotice]
   );

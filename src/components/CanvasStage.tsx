@@ -22,7 +22,7 @@ import {
   zoomAroundPoint,
 } from '../engine/geometry';
 import { createId } from '../engine/documentStore';
-import { renderMapDocument } from '../engine/renderer';
+import { renderLiveStroke, renderMapDocument } from '../engine/renderer';
 import { FlipHorizontal, RotateCcw, RotateCw, Trash2 } from 'lucide-react';
 
 interface CanvasStageProps {
@@ -82,11 +82,13 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   const [containerSize, setContainerSize] = useState({ width: 1000, height: 700 });
   const [spacePressed, setSpacePressed] = useState(false);
 
-  // Refs for smooth 60fps pointer interaction without React re-render stalls
+  // Refs for smooth 60–120fps pointer interaction without React re-render stalls
   const hoverWorldRef = useRef<{ x: number; y: number } | null>(null);
   const boardCacheRef = useRef<HTMLCanvasElement | null>(null);
+  const deskPatternRef = useRef<CanvasPattern | null>(null);
   const boardDirtyRef = useRef<boolean>(true);
   const activeStrokeRef = useRef<StrokeElement | null>(null);
+  const pendingClearStrokeRef = useRef<boolean>(false);
   const lastStylusPointRef = useRef<StylusPoint | null>(null);
   const pointersRef = useRef<Map<number, ActivePointer>>(new Map());
   const pinchStateRef = useRef<{
@@ -165,13 +167,17 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     };
   }, []);
 
-  // Mark offscreen map cache dirty whenever document or selection changes
+  // Mark offscreen map cache dirty whenever committed document or selection changes
   useEffect(() => {
+    if (pendingClearStrokeRef.current) {
+      activeStrokeRef.current = null;
+      pendingClearStrokeRef.current = false;
+    }
     boardDirtyRef.current = true;
   }, [doc, selectedElementId, activeLayerId]);
 
   const rebuildBoardCache = useCallback(() => {
-    // Render logical map onto a crisp cached board canvas (1600px max edge for silky tablet fps)
+    // Render committed document onto cached board canvas (only rebuilt on commit, NEVER during pen drag!)
     const maxCacheEdge = 1600;
     const cacheScale = Math.min(1, maxCacheEdge / Math.max(doc.width, doc.height));
     const cw = Math.max(1, Math.round(doc.width * cacheScale));
@@ -192,16 +198,14 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     bctx.save();
     bctx.scale(cacheScale, cacheScale);
     renderMapDocument(bctx, doc, {
-      activeStroke: activeStrokeRef.current,
-      activeStrokeLayerId: activeLayerId,
       selectedElementId,
       exportScale: 1,
     });
     bctx.restore();
     boardDirtyRef.current = false;
-  }, [doc, activeLayerId, selectedElementId]);
+  }, [doc, selectedElementId]);
 
-  // Core Canvas Render function (fast <1ms blit on hover/pan/zoom!)
+  // Core Canvas Render function (fast <2ms blit + direct live stroke overlay!)
   const drawFrame = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -223,17 +227,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Drafting desk backdrop
+    // Drafting desk backdrop (cached tiny dot pattern — zero 1,600-rect loop!)
     ctx.fillStyle = '#141417';
     ctx.fillRect(0, 0, containerSize.width, containerSize.height);
 
-    // Subtle desk dot pattern
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
-    const gridGap = 28;
-    for (let x = 14; x < containerSize.width; x += gridGap) {
-      for (let y = 14; y < containerSize.height; y += gridGap) {
-        ctx.fillRect(x, y, 1.5, 1.5);
+    if (!deskPatternRef.current) {
+      const tile = document.createElement('canvas');
+      tile.width = 28;
+      tile.height = 28;
+      const tctx = tile.getContext('2d');
+      if (tctx) {
+        tctx.fillStyle = 'rgba(255, 255, 255, 0.038)';
+        tctx.fillRect(14, 14, 1.5, 1.5);
       }
+      deskPatternRef.current = ctx.createPattern(tile, 'repeat');
+    }
+    if (deskPatternRef.current) {
+      ctx.fillStyle = deskPatternRef.current;
+      ctx.fillRect(0, 0, containerSize.width, containerSize.height);
     }
 
     // Apply viewport pan/zoom transform
@@ -241,17 +252,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     ctx.translate(viewport.x, viewport.y);
     ctx.scale(viewport.scale, viewport.scale);
 
-    // Crisp drop shadow beneath parchment sheet
-    ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = 42;
-    ctx.shadowOffsetY = 14;
-    ctx.fillStyle = theme.oceanBase;
-    ctx.fillRect(0, 0, doc.width, doc.height);
-    ctx.restore();
+    // Fast layered sheet elevation shadow (avoids expensive per-frame shadowBlur on iPad Safari!)
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    ctx.fillRect(-10, 6, doc.width + 20, doc.height + 22);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+    ctx.fillRect(-3, 12, doc.width + 6, doc.height + 8);
 
     if (boardCacheRef.current) {
       ctx.drawImage(boardCacheRef.current, 0, 0, doc.width, doc.height);
+    }
+
+    // Instant live pen stroke overlay clipped to map sheet (<1ms per frame!)
+    if (activeStrokeRef.current) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, doc.width, doc.height);
+      ctx.clip();
+      renderLiveStroke(ctx, activeStrokeRef.current, doc.style.themeId);
+      ctx.restore();
     }
 
     const hoverWorld = hoverWorldRef.current;
@@ -495,6 +513,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       ? brush.defaultColor || theme.inkPrimary
       : brushSettings.color;
 
+    pendingClearStrokeRef.current = false;
     lastStylusPointRef.current = startPoint;
     activeStrokeRef.current = {
       id: createId('stroke'),
@@ -512,9 +531,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       tiltShading: brushSettings.tiltShading,
       seed: Math.floor(Math.random() * 1000000),
     };
-    boardDirtyRef.current = true;
-    onSelectElement(null);
-    scheduleDraw();
+    if (selectedElementId !== null) {
+      onSelectElement(null);
+    }
+    // Paint immediately in the same event tick so ink appears instantaneously under the pen tip!
+    drawFrame();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -583,31 +604,45 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    // Active stylus stroke accumulation
+    // Active stylus stroke accumulation (supports Apple Pencil coalesced high-Hz events!)
     if (activeStrokeRef.current) {
-      const now = performance.now();
-      const prev = lastStylusPointRef.current;
-      const rawPressure = computeEffectivePressure(
-        e.pressure,
-        e.pointerType,
-        prev,
-        world.x,
-        world.y,
-        now
-      );
-      const rawPt: StylusPoint = {
-        x: world.x,
-        y: world.y,
-        pressure: rawPressure,
-        tiltX: e.tiltX || 0,
-        tiltY: e.tiltY || 0,
-        timestamp: now,
-      };
-      const smoothPt = stabilizePoint(prev, rawPt, brushSettings.stabilization);
-      if (!prev || Math.hypot(smoothPt.x - prev.x, smoothPt.y - prev.y) >= 3) {
-        activeStrokeRef.current.points.push(smoothPt);
-        lastStylusPointRef.current = smoothPt;
-        boardDirtyRef.current = true;
+      const coalesced =
+        typeof e.nativeEvent.getCoalescedEvents === 'function'
+          ? e.nativeEvent.getCoalescedEvents()
+          : [];
+      const sampleEvents = coalesced.length > 0 ? coalesced : [e.nativeEvent];
+      let added = false;
+
+      for (const ev of sampleEvents) {
+        const ptLocal = getLocalCoords(ev.clientX, ev.clientY);
+        const ptWorld = screenToWorld(ptLocal.x, ptLocal.y, viewport);
+        const now = performance.now();
+        const prev = lastStylusPointRef.current;
+        const rawPressure = computeEffectivePressure(
+          ev.pressure,
+          ev.pointerType,
+          prev,
+          ptWorld.x,
+          ptWorld.y,
+          now
+        );
+        const rawPt: StylusPoint = {
+          x: ptWorld.x,
+          y: ptWorld.y,
+          pressure: rawPressure,
+          tiltX: ev.tiltX || 0,
+          tiltY: ev.tiltY || 0,
+          timestamp: now,
+        };
+        const smoothPt = stabilizePoint(prev, rawPt, brushSettings.stabilization);
+        if (!prev || Math.hypot(smoothPt.x - prev.x, smoothPt.y - prev.y) >= 1.5) {
+          activeStrokeRef.current.points.push(smoothPt);
+          lastStylusPointRef.current = smoothPt;
+          added = true;
+        }
+      }
+
+      if (added) {
         scheduleDraw();
       }
       return;
@@ -634,11 +669,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     }
     if (activeStrokeRef.current) {
       const finished = activeStrokeRef.current;
-      activeStrokeRef.current = null;
+      // Keep live stroke rendered until React commits `doc`, preventing any 1-frame flicker
+      pendingClearStrokeRef.current = true;
       lastStylusPointRef.current = null;
-      boardDirtyRef.current = true;
       onCommitStroke(finished, activeLayerId);
-      scheduleDraw();
     }
   };
 

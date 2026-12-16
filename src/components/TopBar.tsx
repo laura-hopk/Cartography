@@ -12,6 +12,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { BrandMark } from './BrandMark';
 
 interface TopBarProps {
   title: string;
@@ -53,8 +54,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenExport,
 }) => {
   return (
-    <header className="h-14 shrink-0 bg-[#18181B] border-b border-white/10 px-3 sm:px-4 flex items-center justify-between gap-3 z-30 select-none">
-      {/* Left: Back to Projects + Brand Wordmark & Map Title */}
+    <header className="shrink-0 bg-[#18181B] border-b border-white/10 px-3 sm:px-4 pt-[calc(env(safe-area-inset-top,0px)+20px)] [@media(pointer:coarse)]:pt-[calc(env(safe-area-inset-top,0px)+28px)] pb-3 flex items-center justify-between gap-3 z-30 select-none">
+      {/* Left: Back to Projects + Brand Mark & Map Title */}
       <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
@@ -67,12 +68,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="hidden sm:inline whitespace-nowrap">Projects</span>
         </button>
 
-        <span
-          className="hidden lg:inline text-lg font-semibold tracking-wide text-[#F4F2ED] whitespace-nowrap shrink-0 ml-1"
-          style={{ fontFamily: 'var(--font-display)' }}
-        >
-          Cartograph
-        </span>
+        <div className="hidden lg:flex items-center gap-2 ml-1 shrink-0">
+          <BrandMark size={26} />
+          <span
+            className="text-lg font-semibold tracking-wide text-[#F4F2ED] whitespace-nowrap"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            Cartograph
+          </span>
+        </div>
 
         <span aria-hidden="true" className="text-white/20 hidden lg:inline">
           /

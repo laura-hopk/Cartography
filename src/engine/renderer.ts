@@ -193,16 +193,8 @@ function renderLandmassLayer(
   if (!cctx) return;
   cctx.clearRect(0, 0, maskW, maskH);
 
-  // 1. Crisp inked shoreline contour + optional soft concentric ocean ripple halo (fast, zero ctx.filter!)
+  // 1. Crisp inked shoreline contour + fast concentric ocean ripple halo (zero shadowBlur stall on tablet Safari!)
   cctx.save();
-  if (showRipples) {
-    cctx.save();
-    cctx.shadowColor = theme.oceanRipple;
-    cctx.shadowBlur = Math.max(4, 16 * maskScale);
-    cctx.drawImage(maskCanvas, 0, 0);
-    cctx.restore();
-  }
-
   const inkThickness = Math.max(1.3, 2.4 * maskScale);
   const offsets = [
     [inkThickness, 0],
@@ -223,12 +215,30 @@ function renderLandmassLayer(
   cctx.restore();
 
   if (showRipples) {
-    // Soft ripple band around coast drawn cleanly with shadow on temporary pass
+    // Lightweight concentric water-ripple rings without expensive GPU/CPU shadowBlur
+    const rippleDist1 = Math.max(3, 7 * maskScale);
+    const rippleDist2 = Math.max(6, 14 * maskScale);
     ctx.save();
-    ctx.globalAlpha = 0.55;
-    ctx.shadowColor = theme.oceanRipple;
-    ctx.shadowBlur = 16;
-    ctx.drawImage(compCanvas, 0, 0, worldW, worldH);
+    ctx.globalAlpha = 0.22;
+    const rippleOffsets = [
+      [rippleDist1, 0],
+      [-rippleDist1, 0],
+      [0, rippleDist1],
+      [0, -rippleDist1],
+      [rippleDist2 * 0.7, rippleDist2 * 0.7],
+      [-rippleDist2 * 0.7, -rippleDist2 * 0.7],
+      [rippleDist2 * 0.7, -rippleDist2 * 0.7],
+      [-rippleDist2 * 0.7, rippleDist2 * 0.7],
+    ];
+    for (const [rx, ry] of rippleOffsets) {
+      ctx.drawImage(
+        compCanvas,
+        rx / maskScale,
+        ry / maskScale,
+        worldW,
+        worldH
+      );
+    }
     ctx.restore();
   }
   ctx.drawImage(compCanvas, 0, 0, worldW, worldH);
@@ -290,6 +300,19 @@ function renderStandardStroke(
     case 'river-creek':
     case 'river-estuary': {
       const sampled = resamplePath(stroke.points, 6);
+      if (sampled.length === 1) {
+        const pt = sampled[0];
+        const r = Math.max(1.5, stroke.size * 0.35);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r + 1.2, 0, Math.PI * 2);
+        ctx.fillStyle = theme.riverBank;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = theme.riverCore;
+        ctx.fill();
+        break;
+      }
       if (sampled.length < 2) break;
 
       // Subtle bank ink outline first, then water core
@@ -708,6 +731,101 @@ function renderStandardStroke(
 
     default:
       break;
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Ultra-fast (<1ms) live stroke renderer drawn directly on top of the cached map board
+ * while the user's stylus or finger is actively moving — completely avoids full-map
+ * offscreen mask rebuilds during drawing so ink appears instantly under the pen tip.
+ */
+export function renderLiveStroke(
+  ctx: CanvasRenderingContext2D,
+  stroke: StrokeElement,
+  themeId: MapDocument['style']['themeId']
+): void {
+  if (stroke.points.length === 0) return;
+  const theme = MAP_THEMES[themeId] ?? MAP_THEMES.parchment;
+
+  const isLandKind =
+    stroke.brushKind === 'land-fractal' ||
+    stroke.brushKind === 'land-smooth' ||
+    stroke.brushKind === 'land-archipelago' ||
+    stroke.brushKind === 'land-caldera' ||
+    stroke.brushKind === 'land-erase';
+
+  if (!isLandKind) {
+    renderStandardStroke(ctx, stroke, theme);
+    return;
+  }
+
+  ctx.save();
+  const rng = createRng(stroke.seed);
+  const step = Math.max(10, stroke.size * stroke.spacing * 0.55);
+  const sampled = resamplePath(stroke.points, step);
+  const isErase = stroke.brushKind === 'land-erase';
+
+  const polygons: { x: number; y: number }[][] = [];
+  for (const pt of sampled) {
+    const pressureMult = stroke.pressureSize ? 0.45 + pt.pressure * 0.65 : 1;
+    const baseRadius = stroke.size * 0.5 * pressureMult;
+
+    if (stroke.brushKind === 'land-archipelago') {
+      const count = 2 + Math.floor(rng() * 3);
+      for (let k = 0; k < count; k++) {
+        const ang = rng() * Math.PI * 2;
+        const distOffset = rng() * baseRadius * 0.95;
+        const isleR = baseRadius * (0.28 + rng() * 0.44);
+        polygons.push(
+          buildOrganicBlobPoints(
+            pt.x + Math.cos(ang) * distOffset,
+            pt.y + Math.sin(ang) * distOffset,
+            isleR,
+            stroke.roughness,
+            rng,
+            12
+          )
+        );
+      }
+    } else {
+      const segs = stroke.brushKind === 'land-smooth' ? 12 : 16;
+      polygons.push(
+        buildOrganicBlobPoints(pt.x, pt.y, baseRadius, stroke.roughness, rng, segs)
+      );
+    }
+  }
+
+  if (isErase) {
+    ctx.fillStyle = theme.oceanBase;
+    ctx.globalAlpha = 0.85;
+    for (const poly of polygons) {
+      drawPolygonPath(ctx, poly);
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(220, 74, 62, 0.7)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    const last = polygons[polygons.length - 1];
+    if (last) {
+      drawPolygonPath(ctx, last);
+      ctx.stroke();
+    }
+  } else {
+    // Coast ink outline pass first, then landmass fill pass so blobs fuse cleanly in real time
+    ctx.strokeStyle = theme.coastInk;
+    ctx.lineWidth = 4.6;
+    ctx.lineJoin = 'round';
+    for (const poly of polygons) {
+      drawPolygonPath(ctx, poly);
+      ctx.stroke();
+    }
+    ctx.fillStyle = theme.landBase;
+    for (const poly of polygons) {
+      drawPolygonPath(ctx, poly);
+      ctx.fill();
+    }
   }
 
   ctx.restore();

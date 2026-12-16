@@ -284,12 +284,12 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({
               className="h-10 px-3.5 rounded-lg bg-[#222228] hover:bg-white/10 border border-white/10 text-xs font-medium text-[#D4D0C8] flex items-center gap-2 transition-colors"
             >
               <Upload className="w-4 h-4 text-[#C8923A]" />
-              <span>Import .cartograph.json</span>
+              <span>Import Saved Map</span>
             </button>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".json,application/json"
+              accept=".cartograph,.json,application/json"
               onChange={handleImportFile}
               className="hidden"
             />
