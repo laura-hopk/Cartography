@@ -406,15 +406,24 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         activeTool === 'river' ||
         activeTool === 'mountain' ||
         activeTool === 'biome' ||
-        activeTool === 'path')
+        activeTool === 'path' ||
+        activeTool === 'fog')
     ) {
       ctx.save();
       ctx.beginPath();
       ctx.arc(hoverWorld.x, hoverWorld.y, Math.max(4, brushSettings.size * 0.5), 0, Math.PI * 2);
+      const isClearingFog = activeTool === 'fog' && brushSettings.brushId === 'fog-clear';
       ctx.strokeStyle =
         activeTool === 'coast-eraser'
           ? 'rgba(220, 74, 62, 0.85)'
-          : 'rgba(200, 146, 58, 0.85)';
+          : isClearingFog
+            ? 'rgba(244, 214, 155, 0.9)'
+            : activeTool === 'fog'
+              ? 'rgba(226, 232, 240, 0.85)'
+              : 'rgba(200, 146, 58, 0.85)';
+      if (isClearingFog) {
+        ctx.setLineDash([6 / viewport.scale, 4 / viewport.scale]);
+      }
       ctx.lineWidth = Math.max(1.2, 1.8 / viewport.scale);
       ctx.stroke();
       ctx.restore();
@@ -455,6 +464,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     spacePressed,
     stampSettings,
     brushSettings.size,
+    brushSettings.brushId,
   ]);
 
   const scheduleDraw = useCallback(() => {
@@ -652,8 +662,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       timestamp: now,
     };
 
+    const isFogBrush =
+      brush.kind === 'fog-shroud' ||
+      brush.kind === 'fog-mist' ||
+      brush.kind === 'fog-clouds' ||
+      brush.kind === 'fog-clear';
+
     const resolvedColor = brushSettings.useThemeColor
-      ? brush.defaultColor || theme.inkPrimary
+      ? isFogBrush
+        ? ''
+        : brush.defaultColor || theme.inkPrimary
       : brushSettings.color;
 
     const seed = Math.floor(Math.random() * 1000000);

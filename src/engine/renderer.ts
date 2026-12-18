@@ -18,9 +18,11 @@ let cachedLandCanvas: HTMLCanvasElement | null = null;
 let cachedLayerCanvas: HTMLCanvasElement | null = null;
 let cachedLandResultCanvas: HTMLCanvasElement | null = null;
 let cachedLandResultKey: string | null = null;
+let cachedFogCanvas: HTMLCanvasElement | null = null;
+let cachedFogResultKey: string | null = null;
 
 function getOffscreenCanvas(
-  ref: 'land' | 'layer' | 'landResult',
+  ref: 'land' | 'layer' | 'landResult' | 'fog',
   width: number,
   height: number
 ): HTMLCanvasElement {
@@ -29,7 +31,9 @@ function getOffscreenCanvas(
       ? cachedLandCanvas
       : ref === 'layer'
         ? cachedLayerCanvas
-        : cachedLandResultCanvas;
+        : ref === 'fog'
+          ? cachedFogCanvas
+          : cachedLandResultCanvas;
   if (existing && existing.width === width && existing.height === height) {
     return existing;
   }
@@ -38,6 +42,7 @@ function getOffscreenCanvas(
   c.height = height;
   if (ref === 'land') cachedLandCanvas = c;
   else if (ref === 'layer') cachedLayerCanvas = c;
+  else if (ref === 'fog') cachedFogCanvas = c;
   else cachedLandResultCanvas = c;
   return c;
 }
@@ -311,6 +316,325 @@ function drawSmoothPolyline(
 
 function isDarkCartographicTheme(themeId: string): boolean {
   return themeId === 'obsidian' || themeId === 'cinder' || themeId === 'blueprint';
+}
+
+function isFogBrushKind(kind: StrokeElement['brushKind']): boolean {
+  return (
+    kind === 'fog-shroud' ||
+    kind === 'fog-mist' ||
+    kind === 'fog-clouds' ||
+    kind === 'fog-clear'
+  );
+}
+
+interface FogColorStyle {
+  rgb: [number, number, number];
+  shadowRgb: [number, number, number];
+  rimStroke: string;
+}
+
+function parseHexToRgb(hex: string): [number, number, number] | null {
+  const clean = hex.trim().replace('#', '');
+  if (clean.length !== 6) return null;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
+  return [r, g, b];
+}
+
+function resolveFogColors(
+  stroke: StrokeElement,
+  theme: MapThemePalette
+): FogColorStyle {
+  const customRgb = stroke.color ? parseHexToRgb(stroke.color) : null;
+  if (customRgb) {
+    const [r, g, b] = customRgb;
+    return {
+      rgb: [r, g, b],
+      shadowRgb: [
+        Math.round(r * 0.72),
+        Math.round(g * 0.72),
+        Math.round(b * 0.75),
+      ],
+      rimStroke: `rgba(${Math.round(r * 0.5)}, ${Math.round(g * 0.5)}, ${Math.round(b * 0.52)}, 0.48)`,
+    };
+  }
+
+  switch (theme.id) {
+    case 'obsidian':
+      return {
+        rgb: [48, 56, 70],
+        shadowRgb: [28, 33, 44],
+        rimStroke: 'rgba(216, 178, 110, 0.36)',
+      };
+    case 'cinder':
+      return {
+        rgb: [68, 60, 56],
+        shadowRgb: [40, 34, 32],
+        rimStroke: 'rgba(217, 142, 84, 0.34)',
+      };
+    case 'blueprint':
+      return {
+        rgb: [42, 78, 116],
+        shadowRgb: [24, 48, 76],
+        rimStroke: 'rgba(200, 226, 248, 0.42)',
+      };
+    case 'frostmarch':
+    case 'nautical':
+      return {
+        rgb: [238, 244, 248],
+        shadowRgb: [194, 210, 222],
+        rimStroke: 'rgba(52, 82, 105, 0.34)',
+      };
+    case 'emerald':
+      return {
+        rgb: [236, 242, 232],
+        shadowRgb: [196, 212, 194],
+        rimStroke: 'rgba(45, 84, 77, 0.32)',
+      };
+    default:
+      return {
+        rgb: [247, 241, 228],
+        shadowRgb: [212, 198, 174],
+        rimStroke: 'rgba(92, 67, 45, 0.36)',
+      };
+  }
+}
+
+function drawFogStampAtPoint(
+  ctx: CanvasRenderingContext2D,
+  stroke: StrokeElement,
+  pt: { x: number; y: number; pressure: number },
+  colors: FogColorStyle,
+  rng: () => number,
+  liveClearPreview = false
+): void {
+  const pressureSize = stroke.pressureSize ? 0.52 + pt.pressure * 0.62 : 1;
+  const pressureAlpha = stroke.pressureOpacity ? 0.55 + pt.pressure * 0.45 : 1;
+  const baseR = stroke.size * 0.54 * pressureSize;
+  const [r, g, b] = colors.rgb;
+  const [sr, sg, sb] = colors.shadowRgb;
+
+  if (stroke.brushKind === 'fog-clear') {
+    if (liveClearPreview) {
+      // Live overlay preview showing where fog will be parted on pen-up
+      ctx.save();
+      const grad = ctx.createRadialGradient(pt.x, pt.y, baseR * 0.12, pt.x, pt.y, baseR);
+      grad.addColorStop(0, 'rgba(200, 146, 58, 0.16)');
+      grad.addColorStop(0.75, 'rgba(200, 146, 58, 0.08)');
+      grad.addColorStop(1, 'rgba(200, 146, 58, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, baseR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    const grad = ctx.createRadialGradient(pt.x, pt.y, baseR * 0.18, pt.x, pt.y, baseR);
+    grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+    grad.addColorStop(0.58, 'rgba(0, 0, 0, 0.85)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, baseR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  const alpha = Math.min(1, stroke.opacity * pressureAlpha);
+
+  if (stroke.brushKind === 'fog-shroud') {
+    // Dense billowing fog-of-war bank with subtle underside shading and wispy fringe
+    const undersideGrad = ctx.createRadialGradient(
+      pt.x,
+      pt.y + baseR * 0.22,
+      baseR * 0.1,
+      pt.x,
+      pt.y + baseR * 0.16,
+      baseR * 1.05
+    );
+    undersideGrad.addColorStop(0, `rgba(${sr}, ${sg}, ${sb}, ${0.32 * alpha})`);
+    undersideGrad.addColorStop(1, `rgba(${sr}, ${sg}, ${sb}, 0)`);
+    ctx.fillStyle = undersideGrad;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y + baseR * 0.16, baseR * 1.05, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Central luminous shroud puff
+    const coreGrad = ctx.createRadialGradient(
+      pt.x - baseR * 0.08,
+      pt.y - baseR * 0.08,
+      baseR * 0.1,
+      pt.x,
+      pt.y,
+      baseR
+    );
+    coreGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.9 * alpha})`);
+    coreGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${0.66 * alpha})`);
+    coreGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, baseR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3 organic billowing satellite puffs for natural cloud edges
+    const puffCount = 3;
+    for (let k = 0; k < puffCount; k++) {
+      const ang = rng() * Math.PI * 2;
+      const dist = baseR * (0.28 + rng() * 0.42 * (0.4 + stroke.roughness));
+      const pr = baseR * (0.46 + rng() * 0.34);
+      const px = pt.x + Math.cos(ang) * dist;
+      const py = pt.y + Math.sin(ang) * dist * 0.85;
+      const pGrad = ctx.createRadialGradient(px, py, pr * 0.08, px, py, pr);
+      pGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.72 * alpha})`);
+      pGrad.addColorStop(0.6, `rgba(${r}, ${g}, ${b}, ${0.38 * alpha})`);
+      pGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      ctx.fillStyle = pGrad;
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (stroke.brushKind === 'fog-mist') {
+    // Elongated drifting horizontal sea-mist ribbons
+    const wispCount = 2;
+    for (let k = 0; k < wispCount; k++) {
+      const ox = (rng() - 0.5) * baseR * 0.7 * (0.4 + stroke.roughness);
+      const oy = (rng() - 0.5) * baseR * 0.55;
+      const tilt = (rng() - 0.5) * 0.32;
+      const wr = baseR * (0.72 + rng() * 0.38);
+
+      ctx.save();
+      ctx.translate(pt.x + ox, pt.y + oy);
+      ctx.rotate(tilt);
+      ctx.scale(1.65, 0.62);
+      const wGrad = ctx.createRadialGradient(0, 0, wr * 0.06, 0, 0, wr);
+      wGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.42 * alpha})`);
+      wGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${0.22 * alpha})`);
+      wGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      ctx.fillStyle = wGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, wr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  } else if (stroke.brushKind === 'fog-clouds') {
+    // Classic engraved cartographic cloud billows with scalloped ink curls
+    const lobes = [
+      { ox: -baseR * 0.44, oy: baseR * 0.08, lr: baseR * 0.46 },
+      { ox: baseR * 0.44, oy: baseR * 0.1, lr: baseR * 0.44 },
+      { ox: -baseR * 0.14, oy: -baseR * 0.16, lr: baseR * 0.54 },
+      { ox: baseR * 0.2, oy: -baseR * 0.12, lr: baseR * 0.48 },
+      { ox: 0, oy: baseR * 0.14, lr: baseR * 0.52 },
+    ];
+    const jitter = stroke.roughness * baseR * 0.16;
+
+    // Soft outer veil shadow
+    const halo = ctx.createRadialGradient(pt.x, pt.y + baseR * 0.12, baseR * 0.2, pt.x, pt.y + baseR * 0.12, baseR * 1.08);
+    halo.addColorStop(0, `rgba(${sr}, ${sg}, ${sb}, ${0.34 * alpha})`);
+    halo.addColorStop(1, `rgba(${sr}, ${sg}, ${sb}, 0)`);
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y + baseR * 0.12, baseR * 1.08, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Fill scalloped cloud lobes
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${0.9 * alpha})`;
+    const computedLobes = lobes.map((l) => ({
+      x: pt.x + l.ox + (rng() - 0.5) * jitter,
+      y: pt.y + l.oy + (rng() - 0.5) * jitter * 0.7,
+      r: l.lr * (0.9 + rng() * 0.2),
+    }));
+    for (const l of computedLobes) {
+      ctx.beginPath();
+      ctx.arc(l.x, l.y, l.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Antique hand-inked bottom cloud curls (woodcut engraving feel)
+    ctx.strokeStyle = colors.rimStroke;
+    ctx.lineWidth = Math.max(1.2, baseR * 0.024);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < computedLobes.length; i++) {
+      const l = computedLobes[i];
+      if (i === 0 || i === 1 || i === 4) {
+        ctx.beginPath();
+        ctx.arc(l.x, l.y, l.r * 0.94, Math.PI * 0.15, Math.PI * 0.85);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(l.x, l.y, l.r * 0.92, Math.PI * 1.12, Math.PI * 1.88);
+        ctx.stroke();
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Render fog & mist strokes onto a dedicated offscreen buffer so Reveal / Clear Fog
+ * uses destination-out strictly against the fog veil without affecting lower map layers.
+ */
+function renderFogLayer(
+  ctx: CanvasRenderingContext2D,
+  strokes: StrokeElement[],
+  worldW: number,
+  worldH: number,
+  theme: MapThemePalette,
+  exportScale = 1
+): void {
+  if (strokes.length === 0) return;
+
+  const maxFogDim = exportScale > 1 ? 3200 : 1200;
+  const fogScale = Math.min(exportScale, maxFogDim / Math.max(worldW, worldH));
+  const fogW = Math.max(1, Math.round(worldW * fogScale));
+  const fogH = Math.max(1, Math.round(worldH * fogScale));
+
+  const cacheKey =
+    exportScale === 1
+      ? `${theme.id}|${fogW}x${fogH}|${strokes
+          .map((s) => `${s.id}:${s.brushKind}:${s.points.length}:${s.size}:${s.color}:${s.seed}`)
+          .join(',')}`
+      : null;
+
+  if (cacheKey && cachedFogResultKey === cacheKey && cachedFogCanvas) {
+    ctx.drawImage(cachedFogCanvas, 0, 0, worldW, worldH);
+    return;
+  }
+
+  const fogCanvas = getOffscreenCanvas('fog', fogW, fogH);
+  const fctx = fogCanvas.getContext('2d');
+  if (!fctx) return;
+
+  fctx.clearRect(0, 0, fogW, fogH);
+  fctx.save();
+  fctx.scale(fogScale, fogScale);
+
+  for (const stroke of strokes) {
+    if (stroke.points.length === 0) continue;
+    const rng = createRng(stroke.seed);
+    const colors = resolveFogColors(stroke, theme);
+    const step = Math.max(12, stroke.size * stroke.spacing * 0.65);
+    const sampled = resamplePath(stroke.points, step);
+
+    for (const pt of sampled) {
+      drawFogStampAtPoint(fctx, stroke, pt, colors, rng, false);
+    }
+  }
+
+  fctx.restore();
+
+  if (cacheKey) {
+    cachedFogResultKey = cacheKey;
+  }
+  ctx.drawImage(fogCanvas, 0, 0, worldW, worldH);
 }
 
 function renderStandardStroke(
@@ -790,6 +1114,17 @@ export function renderLiveStroke(
     stroke.brushKind === 'land-caldera' ||
     stroke.brushKind === 'land-erase';
 
+  if (isFogBrushKind(stroke.brushKind)) {
+    const rng = createRng(stroke.seed);
+    const colors = resolveFogColors(stroke, theme);
+    const step = Math.max(12, stroke.size * stroke.spacing * 0.65);
+    const sampled = resamplePath(stroke.points, step);
+    for (const pt of sampled) {
+      drawFogStampAtPoint(ctx, stroke, pt, colors, rng, stroke.brushKind === 'fog-clear');
+    }
+    return;
+  }
+
   if (!isLandKind) {
     renderStandardStroke(ctx, stroke, theme);
     return;
@@ -1029,6 +1364,9 @@ export function renderIncrementalStrokeSegment(
     if (stroke.brushKind === 'biome-dunes' || stroke.brushKind === 'biome-wash') {
       return Math.max(16, stroke.size * stroke.spacing);
     }
+    if (isFogBrushKind(stroke.brushKind)) {
+      return Math.max(12, stroke.size * stroke.spacing * 0.65);
+    }
     return Math.max(14, stroke.size * stroke.spacing);
   })();
 
@@ -1111,6 +1449,16 @@ export function renderIncrementalStrokeSegment(
       } else {
         drawBlob(pt.x, pt.y, baseRadius, stroke.brushKind === 'land-smooth' ? 12 : 14);
       }
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (isFogBrushKind(stroke.brushKind)) {
+    const colors = resolveFogColors(stroke, theme);
+    const isClear = stroke.brushKind === 'fog-clear';
+    for (const pt of newSamples) {
+      drawFogStampAtPoint(ctx, stroke, pt, colors, rng, isClear);
     }
     ctx.restore();
     return;
@@ -1486,6 +1834,7 @@ function renderLayer(
   ctx.globalCompositeOperation = layer.blendMode;
 
   const landStrokes: StrokeElement[] = [];
+  const fogStrokes: StrokeElement[] = [];
   const otherElements: typeof elements = [];
 
   for (const el of elements) {
@@ -1498,6 +1847,8 @@ function renderLayer(
         el.brushKind === 'land-erase')
     ) {
       landStrokes.push(el);
+    } else if (el.type === 'stroke' && isFogBrushKind(el.brushKind)) {
+      fogStrokes.push(el);
     } else {
       otherElements.push(el);
     }
@@ -1523,6 +1874,10 @@ function renderLayer(
     } else if (el.type === 'label') {
       renderLabelElement(ctx, el, theme);
     }
+  }
+
+  if (fogStrokes.length > 0) {
+    renderFogLayer(ctx, fogStrokes, doc.width, doc.height, theme, exportScale);
   }
 
   ctx.restore();

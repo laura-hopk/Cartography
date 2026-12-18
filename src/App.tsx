@@ -31,6 +31,7 @@ import {
   deleteElementFromDocument,
   deleteLayer,
   duplicateLayer,
+  ensureLayerForRole,
   findPreferredLayerForRole,
   mergeLayerDown,
   moveLayerOrder,
@@ -82,6 +83,8 @@ function roleForTool(tool: ToolId): LayerRole | null {
       return 'terrain';
     case 'path':
       return 'routes';
+    case 'fog':
+      return 'fog';
     case 'stamp':
       return 'stamps';
     case 'label':
@@ -349,7 +352,16 @@ export default function App() {
         }));
       }
       const preferredRole = roleForTool(tool);
-      if (preferredRole) {
+      if (preferredRole === 'fog') {
+        const ensured = ensureLayerForRole(doc, 'fog', 'Fog & Mist');
+        if (ensured.created) {
+          setHistory((prev) => ({
+            ...prev,
+            present: { ...ensured.doc, updatedAt: Date.now() },
+          }));
+        }
+        setActiveLayerId(ensured.layerId);
+      } else if (preferredRole) {
         setActiveLayerId((curr) =>
           findPreferredLayerForRole(doc, preferredRole, curr)
         );
@@ -363,6 +375,7 @@ export default function App() {
         tool === 'mountain' ||
         tool === 'biome' ||
         tool === 'path' ||
+        tool === 'fog' ||
         tool === 'label'
       ) {
         setDrawerTab('brushes');
@@ -388,7 +401,16 @@ export default function App() {
         color: preset.defaultColor ?? prev.color,
       }));
       const preferredRole = roleForTool(preset.toolId);
-      if (preferredRole) {
+      if (preferredRole === 'fog') {
+        const ensured = ensureLayerForRole(doc, 'fog', 'Fog & Mist');
+        if (ensured.created) {
+          setHistory((prev) => ({
+            ...prev,
+            present: { ...ensured.doc, updatedAt: Date.now() },
+          }));
+        }
+        setActiveLayerId(ensured.layerId);
+      } else if (preferredRole) {
         setActiveLayerId((curr) =>
           findPreferredLayerForRole(doc, preferredRole, curr)
         );
@@ -518,7 +540,8 @@ export default function App() {
     activeTool === 'river' ||
     activeTool === 'mountain' ||
     activeTool === 'biome' ||
-    activeTool === 'path';
+    activeTool === 'path' ||
+    activeTool === 'fog';
 
   const zoomPercent = Math.round(viewport.scale * 100);
   const totalElements = countTotalElements(doc);

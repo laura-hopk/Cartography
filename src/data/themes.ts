@@ -345,6 +345,16 @@ export function createBlankMapDocument(
         blendMode: 'source-over',
         elements: [],
       },
+      {
+        id: 'layer_fog',
+        name: 'Fog & Mist',
+        role: 'fog',
+        visible: true,
+        locked: false,
+        opacity: 0.94,
+        blendMode: 'source-over',
+        elements: [],
+      },
     ],
   };
 }

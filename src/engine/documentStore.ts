@@ -273,6 +273,25 @@ export function findPreferredLayerForRole(
   return firstUnlocked ? firstUnlocked.id : doc.layers[0].id;
 }
 
+export function ensureLayerForRole(
+  doc: MapDocument,
+  role: LayerRole,
+  defaultName: string
+): { doc: MapDocument; layerId: string; created: boolean } {
+  const unlockedVisible = doc.layers.find(
+    (l) => l.role === role && !l.locked && l.visible
+  );
+  if (unlockedVisible) {
+    return { doc, layerId: unlockedVisible.id, created: false };
+  }
+  const existing = doc.layers.find((l) => l.role === role);
+  if (existing) {
+    return { doc, layerId: existing.id, created: false };
+  }
+  const added = addLayer(doc, defaultName, role);
+  return { doc: added.doc, layerId: added.newLayerId, created: true };
+}
+
 export const BLEND_MODES: { value: LayerBlendMode; label: string }[] = [
   { value: 'source-over', label: 'Normal' },
   { value: 'multiply', label: 'Multiply' },

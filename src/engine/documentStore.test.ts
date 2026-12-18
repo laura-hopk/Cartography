@@ -8,6 +8,7 @@ import {
   createHistoryState,
   deleteLayer,
   duplicateLayer,
+  ensureLayerForRole,
   mergeLayerDown,
   moveLayerOrder,
   redoHistory,
@@ -15,6 +16,7 @@ import {
   updateLayerProps,
 } from './documentStore';
 import { createBlankMapDocument } from '../data/themes';
+import { BRUSH_PRESETS, getDefaultBrushForTool } from '../data/brushes';
 import { StampElement } from '../types/map';
 
 const sampleStamp: StampElement = {
@@ -90,4 +92,28 @@ test('layer add, duplicate, reorder, merge down, and delete work deterministical
   assert.equal(merged.layers.length, beforeMergeCount - 1);
   const mergedLayer = merged.layers.find((l) => l.id === added.newLayerId);
   assert.equal(mergedLayer?.elements.length, 2);
+});
+
+test('ensureLayerForRole reuses existing fog layer and creates one for legacy maps lacking it', () => {
+  const fresh = createBlankMapDocument('Fog Realm');
+  const reused = ensureLayerForRole(fresh, 'fog', 'Fog & Mist');
+  assert.equal(reused.created, false);
+  assert.equal(reused.layerId, 'layer_fog');
+
+  // Simulate legacy map saved before Fog layer existed
+  const legacy = {
+    ...fresh,
+    layers: fresh.layers.filter((l) => l.role !== 'fog'),
+  };
+  const created = ensureLayerForRole(legacy, 'fog', 'Fog & Mist');
+  assert.equal(created.created, true);
+  assert.equal(created.doc.layers.length, legacy.layers.length + 1);
+  assert.equal(created.doc.layers[created.doc.layers.length - 1].role, 'fog');
+});
+
+test('fog tool provides all four fog & mist brushes including reveal/clear fog', () => {
+  const fogBrushes = BRUSH_PRESETS.filter((b) => b.toolId === 'fog');
+  assert.equal(fogBrushes.length, 4);
+  assert.equal(getDefaultBrushForTool('fog')?.id, 'fog-shroud');
+  assert.ok(fogBrushes.some((b) => b.kind === 'fog-clear'));
 });

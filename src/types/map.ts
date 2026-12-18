@@ -5,6 +5,7 @@ export type ToolId =
   | 'mountain'
   | 'biome'
   | 'path'
+  | 'fog'
   | 'stamp'
   | 'label'
   | 'select'
@@ -15,7 +16,8 @@ export type BrushCategory =
   | 'waterways'
   | 'topography'
   | 'biomes'
-  | 'routes';
+  | 'routes'
+  | 'atmosphere';
 
 export type BrushKind =
   | 'land-fractal'
@@ -40,7 +42,11 @@ export type BrushKind =
   | 'route-road'
   | 'route-sea'
   | 'route-border'
-  | 'route-wall';
+  | 'route-wall'
+  | 'fog-shroud'
+  | 'fog-mist'
+  | 'fog-clouds'
+  | 'fog-clear';
 
 export interface BrushPreset {
   id: string;
@@ -144,6 +150,7 @@ export type LayerRole =
   | 'routes'
   | 'stamps'
   | 'labels'
+  | 'fog'
   | 'custom';
 
 export interface MapLayer {

@@ -56,7 +56,9 @@ export const BrushesPanel: React.FC<BrushesPanelProps> = ({
             ? 'biomes'
             : activeTool === 'path'
               ? 'routes'
-              : selectedCategory;
+              : activeTool === 'fog'
+                ? 'atmosphere'
+                : selectedCategory;
 
   const [manualCategoryOverride, setManualCategoryOverride] =
     useState<BrushCategory | null>(null);

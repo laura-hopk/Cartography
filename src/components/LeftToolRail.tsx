@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  CloudFog,
   Compass,
   Eraser,
   Hand,
@@ -41,9 +42,10 @@ const TOOLS: {
   { id: 'mountain', label: 'Mountain Range', shortcut: '4', icon: Mountain },
   { id: 'biome', label: 'Forests & Biomes', shortcut: '5', icon: Trees },
   { id: 'path', label: 'Roads & Borders', shortcut: '6', icon: Route },
-  { id: 'stamp', label: 'Stamps & Icons', shortcut: '7', icon: Compass },
-  { id: 'label', label: 'Map Labels', shortcut: '8', icon: Type },
-  { id: 'select', label: 'Select & Move', shortcut: '9', icon: MousePointer2 },
+  { id: 'fog', label: 'Fog & Mist', shortcut: '7', icon: CloudFog },
+  { id: 'stamp', label: 'Stamps & Icons', shortcut: '8', icon: Compass },
+  { id: 'label', label: 'Map Labels', shortcut: '9', icon: Type },
+  { id: 'select', label: 'Select & Move', shortcut: 'V', icon: MousePointer2 },
   { id: 'pan', label: 'Pan Canvas', shortcut: 'Space', icon: Hand },
 ];
 
@@ -78,13 +80,13 @@ export const LeftToolRail: React.FC<LeftToolRailProps> = ({
               aria-label={tool.label}
               aria-pressed={isActive}
               title={`${tool.label} (${tool.shortcut})`}
-              className={`w-11 h-11 rounded-xl flex items-center justify-center transition-all shrink-0 focus-visible:outline-2 focus-visible:outline-[#C8923A] ${
+              className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all shrink-0 focus-visible:outline-2 focus-visible:outline-[#C8923A] ${
                 isActive
                   ? 'bg-[#C8923A] text-[#14120F] shadow-md shadow-[#C8923A]/20'
                   : 'text-[#B5B1A8] hover:text-white hover:bg-white/8'
               }`}
             >
-              <Icon className="w-5 h-5" />
+              <Icon className="w-[18px] h-[18px]" />
             </button>
           );
         })}
