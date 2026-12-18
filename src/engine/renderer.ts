@@ -434,9 +434,10 @@ function drawFogStampAtPoint(
 
     ctx.save();
     ctx.globalCompositeOperation = 'destination-out';
+    const clearStrength = Math.max(0.05, Math.min(1, stroke.opacity));
     const grad = ctx.createRadialGradient(pt.x, pt.y, baseR * 0.18, pt.x, pt.y, baseR);
-    grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
-    grad.addColorStop(0.58, 'rgba(0, 0, 0, 0.85)');
+    grad.addColorStop(0, `rgba(0, 0, 0, ${clearStrength})`);
+    grad.addColorStop(0.58, `rgba(0, 0, 0, ${0.85 * clearStrength})`);
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -558,6 +559,7 @@ function drawFogStampAtPoint(
     }
 
     // Antique hand-inked bottom cloud curls (woodcut engraving feel)
+    ctx.globalAlpha *= alpha;
     ctx.strokeStyle = colors.rimStroke;
     ctx.lineWidth = Math.max(1.2, baseR * 0.024);
     ctx.lineCap = 'round';
@@ -600,7 +602,7 @@ function renderFogLayer(
   const cacheKey =
     exportScale === 1
       ? `${theme.id}|${fogW}x${fogH}|${strokes
-          .map((s) => `${s.id}:${s.brushKind}:${s.points.length}:${s.size}:${s.color}:${s.seed}`)
+          .map((s) => `${s.id}:${s.brushKind}:${s.points.length}:${s.size}:${s.opacity}:${s.color}:${s.seed}`)
           .join(',')}`
       : null;
 

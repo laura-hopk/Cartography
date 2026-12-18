@@ -243,31 +243,61 @@ export const BrushesPanel: React.FC<BrushesPanelProps> = ({
 
   return (
     <div className="flex flex-col gap-4 p-4">
-      {/* Primary Brush Size Control — elevated to top for quick tablet access */}
-      <div className="rounded-xl bg-[#212126] border border-white/8 px-3.5 py-3">
-        <div className="flex items-center justify-between text-xs mb-2">
-          <label
-            htmlFor="brush-size-slider"
-            className="font-semibold text-[#E5E2DC]"
-          >
-            Brush Size
-          </label>
-          <span className="font-mono tabular-nums text-[#F2D194]">
-            {Math.round(brushSettings.size)} px
-          </span>
+      {/* Primary Brush Size Control (+ Fog Opacity when Fog & Mist is active) */}
+      <div className="rounded-xl bg-[#212126] border border-white/8 px-3.5 py-3 space-y-3">
+        <div>
+          <div className="flex items-center justify-between text-xs mb-2">
+            <label
+              htmlFor="brush-size-slider"
+              className="font-semibold text-[#E5E2DC]"
+            >
+              Brush Size
+            </label>
+            <span className="font-mono tabular-nums text-[#F2D194]">
+              {Math.round(brushSettings.size)} px
+            </span>
+          </div>
+          <input
+            id="brush-size-slider"
+            type="range"
+            min={activeBrush.minSize}
+            max={activeBrush.maxSize}
+            step={1}
+            value={brushSettings.size}
+            onChange={(e) =>
+              onUpdateBrushSettings({ size: Number(e.target.value) })
+            }
+            className="w-full"
+          />
         </div>
-        <input
-          id="brush-size-slider"
-          type="range"
-          min={activeBrush.minSize}
-          max={activeBrush.maxSize}
-          step={1}
-          value={brushSettings.size}
-          onChange={(e) =>
-            onUpdateBrushSettings({ size: Number(e.target.value) })
-          }
-          className="w-full"
-        />
+
+        {(effectiveCategory === 'atmosphere' || activeTool === 'fog') && (
+          <div className="pt-2.5 border-t border-white/8">
+            <div className="flex items-center justify-between text-xs mb-2">
+              <label
+                htmlFor="fog-opacity-slider"
+                className="font-semibold text-[#E5E2DC]"
+              >
+                Fog Opacity
+              </label>
+              <span className="font-mono tabular-nums text-[#F2D194]">
+                {Math.round(brushSettings.opacity * 100)}%
+              </span>
+            </div>
+            <input
+              id="fog-opacity-slider"
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.01}
+              value={brushSettings.opacity}
+              onChange={(e) =>
+                onUpdateBrushSettings({ opacity: Number(e.target.value) })
+              }
+              className="w-full"
+            />
+          </div>
+        )}
       </div>
 
       {/* Category Selector */}
