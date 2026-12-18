@@ -134,7 +134,7 @@ export default function App() {
       color: '#2A1F16',
       roughness: initialBrush.defaultRoughness,
       spacing: initialBrush.defaultSpacing,
-      stabilization: 0.16,
+      stabilization: 0,
       pressureSize: initialBrush.pressureSize,
       pressureOpacity: initialBrush.pressureOpacity,
       tiltShading: initialBrush.tiltShading,
@@ -629,10 +629,6 @@ export default function App() {
           maxSize={activeBrush.maxSize}
           onBrushSizeChange={(size) =>
             setBrushSettings((prev) => ({ ...prev, size }))
-          }
-          brushOpacity={brushSettings.opacity}
-          onBrushOpacityChange={(opacity) =>
-            setBrushSettings((prev) => ({ ...prev, opacity }))
           }
           canUndo={history.past.length > 0}
           canRedo={history.future.length > 0}

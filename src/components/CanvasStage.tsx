@@ -22,7 +22,13 @@ import {
   zoomAroundPoint,
 } from '../engine/geometry';
 import { createId } from '../engine/documentStore';
-import { renderLiveStroke, renderMapDocument } from '../engine/renderer';
+import {
+  IncrementalStrokeState,
+  createIncrementalStrokeState,
+  renderIncrementalStrokeSegment,
+  renderLiveStroke,
+  renderMapDocument,
+} from '../engine/renderer';
 import { FlipHorizontal, RotateCcw, RotateCw, Trash2 } from 'lucide-react';
 
 interface CanvasStageProps {
@@ -78,17 +84,26 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const liveCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const canvasRectRef = useRef<{ left: number; top: number; width: number; height: number }>({
+    left: 0,
+    top: 0,
+    width: 1000,
+    height: 700,
+  });
 
   const [containerSize, setContainerSize] = useState({ width: 1000, height: 700 });
   const [spacePressed, setSpacePressed] = useState(false);
 
-  // Refs for smooth 60–120fps pointer interaction without React re-render stalls
+  // Refs for zero-lag 120Hz tablet stylus drawing without React re-render stalls
   const hoverWorldRef = useRef<{ x: number; y: number } | null>(null);
   const boardCacheRef = useRef<HTMLCanvasElement | null>(null);
   const deskPatternRef = useRef<CanvasPattern | null>(null);
   const boardDirtyRef = useRef<boolean>(true);
   const activeStrokeRef = useRef<StrokeElement | null>(null);
-  const pendingClearStrokeRef = useRef<boolean>(false);
+  const incrementalStateRef = useRef<IncrementalStrokeState | null>(null);
+  const pendingClearLiveRef = useRef<boolean>(false);
   const lastStylusPointRef = useRef<StylusPoint | null>(null);
   const pointersRef = useRef<Map<number, ActivePointer>>(new Map());
   const pinchStateRef = useRef<{
@@ -127,13 +142,91 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     return null;
   })();
 
-  // Track container dimensions
+  const syncCanvasRect = useCallback(() => {
+    const el = canvasRef.current ?? containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      canvasRectRef.current = {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    }
+  }, []);
+
+  // Ensure live overlay canvas matches viewport resolution & uses low-latency desynchronized context
+  const getLiveContext = useCallback((): CanvasRenderingContext2D | null => {
+    const liveCanvas = liveCanvasRef.current;
+    if (!liveCanvas) return null;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.max(1, Math.round(containerSize.width * dpr));
+    const targetH = Math.max(1, Math.round(containerSize.height * dpr));
+    if (liveCanvas.width !== targetW || liveCanvas.height !== targetH) {
+      liveCanvas.width = targetW;
+      liveCanvas.height = targetH;
+      liveCtxRef.current = null;
+    }
+    if (!liveCtxRef.current) {
+      liveCtxRef.current =
+        liveCanvas.getContext('2d', { desynchronized: true }) ??
+        liveCanvas.getContext('2d');
+    }
+    return liveCtxRef.current;
+  }, [containerSize.width, containerSize.height]);
+
+  // Pre-warm live overlay canvas dimensions & desynchronized context before the first stylus tap
+  useEffect(() => {
+    getLiveContext();
+  }, [getLiveContext]);
+
+  const clearLiveCanvas = useCallback(() => {
+    const liveCanvas = liveCanvasRef.current;
+    const lctx = getLiveContext();
+    if (!liveCanvas || !lctx) return;
+    lctx.save();
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+    lctx.restore();
+  }, [getLiveContext]);
+
+  /**
+   * Paint ONLY the newest stylus segment(s) directly onto the dedicated live overlay canvas
+   * in O(1) constant time (<0.1ms) without touching the base map canvas!
+   */
+  const paintIncrementalLiveStroke = useCallback(() => {
+    const stroke = activeStrokeRef.current;
+    const state = incrementalStateRef.current;
+    if (!stroke || !state) return;
+    const lctx = getLiveContext();
+    if (!lctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    lctx.save();
+    lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    lctx.translate(viewport.x, viewport.y);
+    lctx.scale(viewport.scale, viewport.scale);
+    lctx.beginPath();
+    lctx.rect(0, 0, doc.width, doc.height);
+    lctx.clip();
+    renderIncrementalStrokeSegment(lctx, stroke, state, doc.style.themeId);
+    lctx.restore();
+  }, [getLiveContext, viewport.x, viewport.y, viewport.scale, doc.width, doc.height, doc.style.themeId]);
+
+  // Track container dimensions & cached bounding rect
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const update = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
+        canvasRectRef.current = {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+        };
         setContainerSize({ width: rect.width, height: rect.height });
         onContainerResize(rect.width, rect.height);
       }
@@ -141,8 +234,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     update();
     const observer = new ResizeObserver(update);
     observer.observe(el);
-    return () => observer.disconnect();
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
   }, [onContainerResize]);
+
+  // CRITICAL iPadOS Safari / Tablet Fix:
+  // Native non-passive touchstart/touchmove preventDefault() immediately cancels
+  // Apple Pencil Scribble, text-selection magnifier, and 300ms scroll-gesture holdback!
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const preventTouchDefault = (e: TouchEvent) => {
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    canvas.addEventListener('touchstart', preventTouchDefault, { passive: false });
+    canvas.addEventListener('touchmove', preventTouchDefault, { passive: false });
+    canvas.addEventListener('touchend', preventTouchDefault, { passive: false });
+    canvas.addEventListener('touchcancel', preventTouchDefault, { passive: false });
+    return () => {
+      canvas.removeEventListener('touchstart', preventTouchDefault);
+      canvas.removeEventListener('touchmove', preventTouchDefault);
+      canvas.removeEventListener('touchend', preventTouchDefault);
+      canvas.removeEventListener('touchcancel', preventTouchDefault);
+    };
+  }, []);
 
   // Spacebar temporary pan shortcut
   useEffect(() => {
@@ -169,16 +289,12 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
   // Mark offscreen map cache dirty whenever committed document or selection changes
   useEffect(() => {
-    if (pendingClearStrokeRef.current) {
-      activeStrokeRef.current = null;
-      pendingClearStrokeRef.current = false;
-    }
     boardDirtyRef.current = true;
   }, [doc, selectedElementId, activeLayerId]);
 
   const rebuildBoardCache = useCallback(() => {
-    // Render committed document onto cached board canvas (only rebuilt on commit, NEVER during pen drag!)
-    const maxCacheEdge = 1600;
+    // Render committed document onto cached board canvas (only on commit, NEVER during pen drag!)
+    const maxCacheEdge = 1400;
     const cacheScale = Math.min(1, maxCacheEdge / Math.max(doc.width, doc.height));
     const cw = Math.max(1, Math.round(doc.width * cacheScale));
     const ch = Math.max(1, Math.round(doc.height * cacheScale));
@@ -205,7 +321,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     boardDirtyRef.current = false;
   }, [doc, selectedElementId]);
 
-  // Core Canvas Render function (fast <2ms blit + direct live stroke overlay!)
+  // Base Map Canvas Render (skipped completely during active pen strokes!)
   const drawFrame = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -217,7 +333,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       canvas.height = targetH;
     }
 
-    if (boardDirtyRef.current || !boardCacheRef.current) {
+    const wasDirty = boardDirtyRef.current || !boardCacheRef.current;
+    if (wasDirty) {
       rebuildBoardCache();
     }
 
@@ -227,7 +344,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Drafting desk backdrop (cached tiny dot pattern — zero 1,600-rect loop!)
+    // Drafting desk backdrop (cached tiny dot pattern)
     ctx.fillStyle = '#141417';
     ctx.fillRect(0, 0, containerSize.width, containerSize.height);
 
@@ -252,7 +369,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     ctx.translate(viewport.x, viewport.y);
     ctx.scale(viewport.scale, viewport.scale);
 
-    // Fast layered sheet elevation shadow (avoids expensive per-frame shadowBlur on iPad Safari!)
+    // Fast layered sheet elevation shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
     ctx.fillRect(-10, 6, doc.width + 20, doc.height + 22);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
@@ -262,20 +379,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       ctx.drawImage(boardCacheRef.current, 0, 0, doc.width, doc.height);
     }
 
-    // Instant live pen stroke overlay clipped to map sheet (<1ms per frame!)
-    if (activeStrokeRef.current) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, 0, doc.width, doc.height);
-      ctx.clip();
-      renderLiveStroke(ctx, activeStrokeRef.current, doc.style.themeId);
-      ctx.restore();
-    }
-
     const hoverWorld = hoverWorldRef.current;
 
     // Live stamp ghost preview under cursor/pen
-    if (hoverWorld && activeTool === 'stamp' && !spacePressed) {
+    if (hoverWorld && activeTool === 'stamp' && !spacePressed && !activeStrokeRef.current) {
       ctx.save();
       ctx.translate(hoverWorld.x, hoverWorld.y);
       ctx.rotate((stampSettings.rotation * Math.PI) / 180);
@@ -289,10 +396,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       ctx.restore();
     }
 
-    // Live brush cursor ring
+    // Live brush cursor ring (only when hovering with mouse, not dragging stylus)
     if (
       hoverWorld &&
       !spacePressed &&
+      !activeStrokeRef.current &&
       (activeTool === 'landmass' ||
         activeTool === 'coast-eraser' ||
         activeTool === 'river' ||
@@ -314,12 +422,35 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
     ctx.restore();
     ctx.restore();
+
+    // Seamlessly clear live ink overlay right after committed board cache renders
+    if (wasDirty && pendingClearLiveRef.current) {
+      clearLiveCanvas();
+      pendingClearLiveRef.current = false;
+      // If the user already started a rapid next stroke before the commit finished, preserve it!
+      if (activeStrokeRef.current) {
+        const lctx = getLiveContext();
+        if (lctx) {
+          lctx.save();
+          lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          lctx.translate(viewport.x, viewport.y);
+          lctx.scale(viewport.scale, viewport.scale);
+          lctx.beginPath();
+          lctx.rect(0, 0, doc.width, doc.height);
+          lctx.clip();
+          renderLiveStroke(lctx, activeStrokeRef.current, doc.style.themeId);
+          lctx.restore();
+        }
+      }
+    }
   }, [
     containerSize,
     viewport,
     doc,
     theme,
     rebuildBoardCache,
+    clearLiveCanvas,
+    getLiveContext,
     activeTool,
     spacePressed,
     stampSettings,
@@ -344,22 +475,30 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     };
   }, []);
 
-  const getLocalCoords = (clientX: number, clientY: number) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return { x: 0, y: 0 };
+  // Zero-layout-read coordinate helper using cached bounding rect!
+  const getLocalCoordsFast = (clientX: number, clientY: number) => {
+    const rect = canvasRectRef.current;
     return { x: clientX - rect.left, y: clientY - rect.top };
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    const pt = getLocalCoords(e.clientX, e.clientY);
+    syncCanvasRect();
+    const pt = getLocalCoordsFast(e.clientX, e.clientY);
     const zoomFactor = e.deltaY < 0 ? 1.12 : 0.89;
     onViewportChange(zoomAroundPoint(viewport, pt.x, pt.y, viewport.scale * zoomFactor));
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const local = getLocalCoords(e.clientX, e.clientY);
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events without active pointerId
+    }
+    // Single rect sync on pointerdown -> ZERO layout reads during 240Hz pointermove!
+    syncCanvasRect();
+    const local = getLocalCoordsFast(e.clientX, e.clientY);
     pointersRef.current.set(e.pointerId, {
       x: local.x,
       y: local.y,
@@ -368,7 +507,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
 
     // Two-finger pinch-zoom & pan gesture (works natively on iPad / Android tablets!)
     if (pointersRef.current.size === 2) {
-      activeStrokeRef.current = null;
+      if (activeStrokeRef.current) {
+        activeStrokeRef.current = null;
+        incrementalStateRef.current = null;
+        clearLiveCanvas();
+      }
       panDragRef.current = null;
       const pts = Array.from(pointersRef.current.values());
       const distPx = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -488,7 +631,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    // Start Stylus / Brush Stroke
+    // Start Zero-Lag Incremental Stylus / Brush Stroke
     const brush = getBrushById(brushSettings.brushId);
     const now = performance.now();
     const pressure = computeEffectivePressure(
@@ -513,7 +656,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       ? brush.defaultColor || theme.inkPrimary
       : brushSettings.color;
 
-    pendingClearStrokeRef.current = false;
+    const seed = Math.floor(Math.random() * 1000000);
     lastStylusPointRef.current = startPoint;
     activeStrokeRef.current = {
       id: createId('stroke'),
@@ -529,17 +672,20 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       pressureSize: brushSettings.pressureSize,
       pressureOpacity: brushSettings.pressureOpacity,
       tiltShading: brushSettings.tiltShading,
-      seed: Math.floor(Math.random() * 1000000),
+      seed,
     };
+    incrementalStateRef.current = createIncrementalStrokeState(seed);
+
     if (selectedElementId !== null) {
       onSelectElement(null);
     }
-    // Paint immediately in the same event tick so ink appears instantaneously under the pen tip!
-    drawFrame();
+
+    // Paint directly onto dedicated low-latency live overlay canvas (<0.1ms!)
+    paintIncrementalLiveStroke();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const local = getLocalCoords(e.clientX, e.clientY);
+    const local = getLocalCoordsFast(e.clientX, e.clientY);
     if (pointersRef.current.has(e.pointerId)) {
       pointersRef.current.set(e.pointerId, {
         x: local.x,
@@ -581,8 +727,57 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
+    // HOT PATH: Active stylus stroke — direct O(1) incremental ink on dedicated overlay canvas!
+    if (activeStrokeRef.current) {
+      const coalesced =
+        typeof e.nativeEvent.getCoalescedEvents === 'function'
+          ? e.nativeEvent.getCoalescedEvents()
+          : [];
+      const sampleEvents = coalesced.length > 0 ? coalesced : [e.nativeEvent];
+      const stroke = activeStrokeRef.current;
+      let added = false;
+
+      for (const ev of sampleEvents) {
+        const ptLocal = getLocalCoordsFast(ev.clientX, ev.clientY);
+        const ptWorld = screenToWorld(ptLocal.x, ptLocal.y, viewport);
+        const now = performance.now();
+        const prev = lastStylusPointRef.current;
+        const rawPressure = computeEffectivePressure(
+          ev.pressure,
+          ev.pointerType,
+          prev,
+          ptWorld.x,
+          ptWorld.y,
+          now
+        );
+        const rawPt: StylusPoint = {
+          x: ptWorld.x,
+          y: ptWorld.y,
+          pressure: rawPressure,
+          tiltX: ev.tiltX || 0,
+          tiltY: ev.tiltY || 0,
+          timestamp: now,
+        };
+        const smoothPt =
+          brushSettings.stabilization > 0.01
+            ? stabilizePoint(prev, rawPt, brushSettings.stabilization)
+            : rawPt;
+
+        if (!prev || Math.hypot(smoothPt.x - prev.x, smoothPt.y - prev.y) >= 1.2) {
+          stroke.points.push(smoothPt);
+          lastStylusPointRef.current = smoothPt;
+          added = true;
+        }
+      }
+
+      if (added) {
+        // Synchronous O(1) incremental segment paint onto desynchronized live canvas — ZERO rAF queue lag!
+        paintIncrementalLiveStroke();
+      }
+      return;
+    }
+
     const world = screenToWorld(local.x, local.y, viewport);
-    hoverWorldRef.current = world;
 
     // Dragging selected stamp/label
     if (selectDragRef.current) {
@@ -604,51 +799,11 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       return;
     }
 
-    // Active stylus stroke accumulation (supports Apple Pencil coalesced high-Hz events!)
-    if (activeStrokeRef.current) {
-      const coalesced =
-        typeof e.nativeEvent.getCoalescedEvents === 'function'
-          ? e.nativeEvent.getCoalescedEvents()
-          : [];
-      const sampleEvents = coalesced.length > 0 ? coalesced : [e.nativeEvent];
-      let added = false;
-
-      for (const ev of sampleEvents) {
-        const ptLocal = getLocalCoords(ev.clientX, ev.clientY);
-        const ptWorld = screenToWorld(ptLocal.x, ptLocal.y, viewport);
-        const now = performance.now();
-        const prev = lastStylusPointRef.current;
-        const rawPressure = computeEffectivePressure(
-          ev.pressure,
-          ev.pointerType,
-          prev,
-          ptWorld.x,
-          ptWorld.y,
-          now
-        );
-        const rawPt: StylusPoint = {
-          x: ptWorld.x,
-          y: ptWorld.y,
-          pressure: rawPressure,
-          tiltX: ev.tiltX || 0,
-          tiltY: ev.tiltY || 0,
-          timestamp: now,
-        };
-        const smoothPt = stabilizePoint(prev, rawPt, brushSettings.stabilization);
-        if (!prev || Math.hypot(smoothPt.x - prev.x, smoothPt.y - prev.y) >= 1.5) {
-          activeStrokeRef.current.points.push(smoothPt);
-          lastStylusPointRef.current = smoothPt;
-          added = true;
-        }
-      }
-
-      if (added) {
-        scheduleDraw();
-      }
-      return;
+    // Avoid redundant base canvas hover repaints for touch pointers
+    if (e.pointerType !== 'touch') {
+      hoverWorldRef.current = world;
+      scheduleDraw();
     }
-
-    scheduleDraw();
   };
 
   const finishInteraction = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -663,15 +818,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       const drag = selectDragRef.current;
       selectDragRef.current = null;
       if (drag.moved) {
-        // Commit final dragged position to undo stack
         onUpdateElement(drag.elementId, (el) => ({ ...el }), true);
       }
     }
     if (activeStrokeRef.current) {
       const finished = activeStrokeRef.current;
-      // Keep live stroke rendered until React commits `doc`, preventing any 1-frame flicker
-      pendingClearStrokeRef.current = true;
+      activeStrokeRef.current = null;
+      incrementalStateRef.current = null;
       lastStylusPointRef.current = null;
+      // Keep live overlay pixels visible until committed base board renders, then clear cleanly
+      pendingClearLiveRef.current = true;
       onCommitStroke(finished, activeLayerId);
     }
   };
@@ -688,6 +844,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       ref={containerRef}
       className="relative flex-1 h-full overflow-hidden bg-[#141417] select-none"
     >
+      {/* Layer 1: Committed Map Board Canvas (untouched during active pen strokes!) */}
       <canvas
         ref={canvasRef}
         data-testid="map-canvas"
@@ -697,10 +854,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
         onPointerCancel={finishInteraction}
         onPointerLeave={() => {
           hoverWorldRef.current = null;
-          scheduleDraw();
+          if (!activeStrokeRef.current) {
+            scheduleDraw();
+          }
         }}
         onWheel={handleWheel}
-        className={`w-full h-full block touch-none ${cursorClass}`}
+        onContextMenu={(e) => e.preventDefault()}
+        className={`w-full h-full block stylus-surface ${cursorClass}`}
+      />
+
+      {/* Layer 2: Dedicated Low-Latency Incremental Stylus Ink Overlay */}
+      <canvas
+        ref={liveCanvasRef}
+        data-testid="live-ink-canvas"
+        aria-hidden="true"
+        className="absolute inset-0 w-full h-full block pointer-events-none stylus-surface"
       />
 
       {/* Contextual Floating Transform Bar when a Stamp or Label is selected */}

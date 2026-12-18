@@ -16,13 +16,20 @@ import {
 let cachedPaperTile: HTMLCanvasElement | null = null;
 let cachedLandCanvas: HTMLCanvasElement | null = null;
 let cachedLayerCanvas: HTMLCanvasElement | null = null;
+let cachedLandResultCanvas: HTMLCanvasElement | null = null;
+let cachedLandResultKey: string | null = null;
 
 function getOffscreenCanvas(
-  ref: 'land' | 'layer',
+  ref: 'land' | 'layer' | 'landResult',
   width: number,
   height: number
 ): HTMLCanvasElement {
-  const existing = ref === 'land' ? cachedLandCanvas : cachedLayerCanvas;
+  const existing =
+    ref === 'land'
+      ? cachedLandCanvas
+      : ref === 'layer'
+        ? cachedLayerCanvas
+        : cachedLandResultCanvas;
   if (existing && existing.width === width && existing.height === height) {
     return existing;
   }
@@ -30,7 +37,8 @@ function getOffscreenCanvas(
   c.width = width;
   c.height = height;
   if (ref === 'land') cachedLandCanvas = c;
-  else cachedLayerCanvas = c;
+  else if (ref === 'layer') cachedLayerCanvas = c;
+  else cachedLandResultCanvas = c;
   return c;
 }
 
@@ -174,11 +182,23 @@ function renderLandmassLayer(
 ): void {
   if (strokes.length === 0) return;
 
-  // Cap intermediate mask resolution for silky real-time performance while staying crisp on export
-  const maxMaskDim = exportScale > 1 ? 3200 : 1400;
+  // Cap intermediate mask resolution for silky tablet responsiveness while staying crisp on print export
+  const maxMaskDim = exportScale > 1 ? 3200 : 1024;
   const maskScale = Math.min(exportScale, maxMaskDim / Math.max(worldW, worldH));
   const maskW = Math.max(1, Math.round(worldW * maskScale));
   const maskH = Math.max(1, Math.round(worldH * maskScale));
+
+  const cacheKey =
+    exportScale === 1
+      ? `${theme.id}|${showRipples ? 1 : 0}|${maskW}x${maskH}|${strokes
+          .map((s) => `${s.id}:${s.points.length}:${s.size}:${s.seed}`)
+          .join(',')}`
+      : null;
+
+  if (cacheKey && cachedLandResultKey === cacheKey && cachedLandResultCanvas) {
+    ctx.drawImage(cachedLandResultCanvas, 0, 0, worldW, worldH);
+    return;
+  }
 
   const maskCanvas = getOffscreenCanvas('land', maskW, maskH);
   const mctx = maskCanvas.getContext('2d');
@@ -193,7 +213,7 @@ function renderLandmassLayer(
   if (!cctx) return;
   cctx.clearRect(0, 0, maskW, maskH);
 
-  // 1. Crisp inked shoreline contour + fast concentric ocean ripple halo (zero shadowBlur stall on tablet Safari!)
+  // 1. Crisp inked shoreline contour (zero shadowBlur stall on tablet Safari!)
   cctx.save();
   const inkThickness = Math.max(1.3, 2.4 * maskScale);
   const offsets = [
@@ -214,34 +234,43 @@ function renderLandmassLayer(
   cctx.fillRect(0, 0, maskW, maskH);
   cctx.restore();
 
+  const outCanvas = cacheKey
+    ? getOffscreenCanvas('landResult', maskW, maskH)
+    : null;
+  const targetCtx = outCanvas ? outCanvas.getContext('2d') : ctx;
+  if (!targetCtx) return;
+
+  if (outCanvas) {
+    targetCtx.clearRect(0, 0, maskW, maskH);
+  }
+
+  const drawW = outCanvas ? maskW : worldW;
+  const drawH = outCanvas ? maskH : worldH;
+  const offsetScale = outCanvas ? 1 : 1 / maskScale;
+
   if (showRipples) {
-    // Lightweight concentric water-ripple rings without expensive GPU/CPU shadowBlur
-    const rippleDist1 = Math.max(3, 7 * maskScale);
-    const rippleDist2 = Math.max(6, 14 * maskScale);
-    ctx.save();
-    ctx.globalAlpha = 0.22;
+    // Fast 4-direction coastal ripple halo
+    const rippleDist = Math.max(3, 8 * maskScale);
+    targetCtx.save();
+    targetCtx.globalAlpha = 0.24;
     const rippleOffsets = [
-      [rippleDist1, 0],
-      [-rippleDist1, 0],
-      [0, rippleDist1],
-      [0, -rippleDist1],
-      [rippleDist2 * 0.7, rippleDist2 * 0.7],
-      [-rippleDist2 * 0.7, -rippleDist2 * 0.7],
-      [rippleDist2 * 0.7, -rippleDist2 * 0.7],
-      [-rippleDist2 * 0.7, rippleDist2 * 0.7],
+      [rippleDist, 0],
+      [-rippleDist, 0],
+      [0, rippleDist],
+      [0, -rippleDist],
     ];
     for (const [rx, ry] of rippleOffsets) {
-      ctx.drawImage(
+      targetCtx.drawImage(
         compCanvas,
-        rx / maskScale,
-        ry / maskScale,
-        worldW,
-        worldH
+        rx * offsetScale,
+        ry * offsetScale,
+        drawW,
+        drawH
       );
     }
-    ctx.restore();
+    targetCtx.restore();
   }
-  ctx.drawImage(compCanvas, 0, 0, worldW, worldH);
+  targetCtx.drawImage(compCanvas, 0, 0, drawW, drawH);
 
   // 2. Fill interior parchment landmass
   cctx.save();
@@ -253,7 +282,12 @@ function renderLandmassLayer(
   cctx.fillRect(0, 0, maskW, maskH);
   cctx.restore();
 
-  ctx.drawImage(compCanvas, 0, 0, worldW, worldH);
+  targetCtx.drawImage(compCanvas, 0, 0, drawW, drawH);
+
+  if (outCanvas && cacheKey) {
+    cachedLandResultKey = cacheKey;
+    ctx.drawImage(outCanvas, 0, 0, worldW, worldH);
+  }
 }
 
 function drawSmoothPolyline(
@@ -826,6 +860,283 @@ export function renderLiveStroke(
       drawPolygonPath(ctx, poly);
       ctx.fill();
     }
+  }
+
+  ctx.restore();
+}
+
+export interface IncrementalStrokeState {
+  lastIndex: number;
+  carryDist: number;
+  rng: () => number;
+}
+
+export function createIncrementalStrokeState(seed: number): IncrementalStrokeState {
+  return {
+    lastIndex: -1,
+    carryDist: 0,
+    rng: createRng(seed),
+  };
+}
+
+/**
+ * True O(1) constant-time incremental stylus segment renderer.
+ * Draws ONLY the newest pointer segment(s) onto the dedicated live-ink overlay canvas
+ * without ever re-evaluating earlier points or redrawing the base map.
+ */
+export function renderIncrementalStrokeSegment(
+  ctx: CanvasRenderingContext2D,
+  stroke: StrokeElement,
+  state: IncrementalStrokeState,
+  themeId: MapDocument['style']['themeId']
+): void {
+  const pts = stroke.points;
+  const endIdx = pts.length - 1;
+  if (endIdx < 0 || endIdx <= state.lastIndex) return;
+
+  const theme = MAP_THEMES[themeId] ?? MAP_THEMES.parchment;
+  const darkTheme = isDarkCartographicTheme(theme.id);
+  const resolvedPrimaryInk = darkTheme ? theme.inkPrimary : stroke.color || theme.inkPrimary;
+  const resolvedMutedInk = darkTheme ? theme.inkMuted : stroke.color || theme.inkMuted;
+
+  ctx.save();
+  ctx.globalAlpha *= stroke.opacity;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // 1. Continuous line brushes (rivers & routes) -> draw ONLY new segments immediately!
+  if (
+    stroke.brushKind === 'river-taper' ||
+    stroke.brushKind === 'river-creek' ||
+    stroke.brushKind === 'river-estuary'
+  ) {
+    if (state.lastIndex === -1) {
+      const p0 = pts[0];
+      const r = Math.max(1.5, stroke.size * 0.32);
+      ctx.fillStyle = theme.riverBank;
+      ctx.beginPath();
+      ctx.arc(p0.x, p0.y, r + 1.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = theme.riverCore;
+      ctx.beginPath();
+      ctx.arc(p0.x, p0.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      state.lastIndex = 0;
+    }
+
+    for (let i = Math.max(1, state.lastIndex + 1); i <= endIdx; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const pressure = stroke.pressureSize ? 0.45 + b.pressure * 0.85 : 1;
+      const mult = stroke.brushKind === 'river-estuary' ? 0.95 : stroke.brushKind === 'river-creek' ? 0.65 : 0.78;
+      const width = Math.max(1.4, stroke.size * mult * pressure);
+
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = theme.riverBank;
+      ctx.lineWidth = width + 2.4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = theme.riverCore;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
+    state.lastIndex = endIdx;
+    ctx.restore();
+    return;
+  }
+
+  if (
+    stroke.brushKind === 'route-road' ||
+    stroke.brushKind === 'route-sea' ||
+    stroke.brushKind === 'route-border' ||
+    stroke.brushKind === 'route-wall'
+  ) {
+    if (state.lastIndex === -1) {
+      const p0 = pts[0];
+      ctx.fillStyle =
+        stroke.brushKind === 'route-border'
+          ? stroke.color || theme.accentSeal
+          : stroke.brushKind === 'route-sea'
+            ? darkTheme
+              ? theme.riverBank
+              : stroke.color || theme.riverBank
+            : resolvedPrimaryInk;
+      ctx.beginPath();
+      ctx.arc(p0.x, p0.y, Math.max(1.5, stroke.size * 0.5), 0, Math.PI * 2);
+      ctx.fill();
+      state.lastIndex = 0;
+    }
+
+    const startI = Math.max(1, state.lastIndex + 1);
+    if (startI <= endIdx) {
+      ctx.beginPath();
+      ctx.moveTo(pts[startI - 1].x, pts[startI - 1].y);
+      for (let i = startI; i <= endIdx; i++) {
+        ctx.lineTo(pts[i].x, pts[i].y);
+      }
+
+      if (stroke.brushKind === 'route-road') {
+        ctx.strokeStyle = resolvedPrimaryInk;
+        ctx.lineWidth = stroke.size;
+        ctx.setLineDash([stroke.size * 2.8, stroke.size * 1.8]);
+        ctx.stroke();
+      } else if (stroke.brushKind === 'route-sea') {
+        ctx.strokeStyle = darkTheme ? theme.riverBank : stroke.color || theme.riverBank;
+        ctx.lineWidth = stroke.size;
+        ctx.setLineDash([stroke.size * 1.2, stroke.size * 2.6]);
+        ctx.stroke();
+      } else if (stroke.brushKind === 'route-border') {
+        ctx.strokeStyle = stroke.color || theme.accentSeal;
+        ctx.lineWidth = stroke.size * 2.2;
+        ctx.globalAlpha *= 0.28;
+        ctx.stroke();
+        ctx.globalAlpha /= 0.28;
+        ctx.lineWidth = Math.max(1.6, stroke.size * 0.42);
+        ctx.setLineDash([stroke.size * 2.2, stroke.size * 1.4]);
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = resolvedPrimaryInk;
+        ctx.lineWidth = stroke.size * 0.65;
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    state.lastIndex = endIdx;
+    ctx.restore();
+    return;
+  }
+
+  // 2. Spaced stamp / organic blob brushes -> walk ONLY new segments using carryDist!
+  const step = (() => {
+    if (
+      stroke.brushKind === 'land-fractal' ||
+      stroke.brushKind === 'land-smooth' ||
+      stroke.brushKind === 'land-archipelago' ||
+      stroke.brushKind === 'land-caldera' ||
+      stroke.brushKind === 'land-erase'
+    ) {
+      return Math.max(10, stroke.size * stroke.spacing * 0.55);
+    }
+    if (stroke.brushKind === 'lake-basin') return Math.max(12, stroke.size * 0.42);
+    if (stroke.brushKind === 'biome-oak' || stroke.brushKind === 'biome-pine') {
+      return Math.max(10, stroke.size * stroke.spacing);
+    }
+    if (stroke.brushKind === 'biome-dunes' || stroke.brushKind === 'biome-wash') {
+      return Math.max(16, stroke.size * stroke.spacing);
+    }
+    return Math.max(14, stroke.size * stroke.spacing);
+  })();
+
+  const newSamples: typeof pts = [];
+  if (state.lastIndex === -1) {
+    newSamples.push(pts[0]);
+    state.lastIndex = 0;
+    state.carryDist = 0;
+  }
+
+  for (let i = Math.max(1, state.lastIndex + 1); i <= endIdx; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+    if (segLen < 0.001) continue;
+
+    let traveled = step - state.carryDist;
+    while (traveled <= segLen) {
+      const t = traveled / segLen;
+      newSamples.push({
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        pressure: a.pressure + (b.pressure - a.pressure) * t,
+        tiltX: (a.tiltX ?? 0) + ((b.tiltX ?? 0) - (a.tiltX ?? 0)) * t,
+        tiltY: (a.tiltY ?? 0) + ((b.tiltY ?? 0) - (a.tiltY ?? 0)) * t,
+      });
+      traveled += step;
+    }
+    state.carryDist = segLen - (traveled - step);
+  }
+  state.lastIndex = endIdx;
+
+  if (newSamples.length === 0) {
+    ctx.restore();
+    return;
+  }
+
+  const rng = state.rng;
+  const isLandKind =
+    stroke.brushKind === 'land-fractal' ||
+    stroke.brushKind === 'land-smooth' ||
+    stroke.brushKind === 'land-archipelago' ||
+    stroke.brushKind === 'land-caldera' ||
+    stroke.brushKind === 'land-erase';
+
+  if (isLandKind) {
+    const isErase = stroke.brushKind === 'land-erase';
+    for (const pt of newSamples) {
+      const pressureMult = stroke.pressureSize ? 0.45 + pt.pressure * 0.65 : 1;
+      const baseRadius = stroke.size * 0.5 * pressureMult;
+
+      const drawBlob = (cx: number, cy: number, r: number, segs: number) => {
+        const poly = buildOrganicBlobPoints(cx, cy, r, stroke.roughness, rng, segs);
+        drawPolygonPath(ctx, poly);
+        if (isErase) {
+          ctx.fillStyle = theme.oceanBase;
+          ctx.fill();
+        } else {
+          ctx.fillStyle = theme.landBase;
+          ctx.fill();
+          ctx.strokeStyle = theme.coastInk;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      };
+
+      if (stroke.brushKind === 'land-archipelago') {
+        const count = 2 + Math.floor(rng() * 3);
+        for (let k = 0; k < count; k++) {
+          const ang = rng() * Math.PI * 2;
+          const distOffset = rng() * baseRadius * 0.95;
+          const isleR = baseRadius * (0.28 + rng() * 0.44);
+          drawBlob(
+            pt.x + Math.cos(ang) * distOffset,
+            pt.y + Math.sin(ang) * distOffset,
+            isleR,
+            12
+          );
+        }
+      } else {
+        drawBlob(pt.x, pt.y, baseRadius, stroke.brushKind === 'land-smooth' ? 12 : 14);
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Fast incremental preview for lakes, mountains, trees, marsh, dunes, wash
+  const miniStroke: StrokeElement = {
+    ...stroke,
+    points: newSamples,
+    seed: Math.floor(rng() * 1000000),
+  };
+  if (stroke.brushKind === 'lake-basin') {
+    for (const pt of newSamples) {
+      const r = stroke.size * 0.55 * (stroke.pressureSize ? 0.5 + pt.pressure * 0.65 : 1);
+      const blob = buildOrganicBlobPoints(pt.x, pt.y, r, stroke.roughness, rng, 14);
+      drawPolygonPath(ctx, blob);
+      ctx.fillStyle = theme.riverCore;
+      ctx.fill();
+      ctx.strokeStyle = theme.riverBank;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }
+  } else {
+    // Delegate tiny 1-2 point batch directly to renderStandardStroke
+    void resolvedMutedInk;
+    renderStandardStroke(ctx, miniStroke, theme);
   }
 
   ctx.restore();

@@ -22,8 +22,6 @@ interface LeftToolRailProps {
   minSize: number;
   maxSize: number;
   onBrushSizeChange: (size: number) => void;
-  brushOpacity: number;
-  onBrushOpacityChange: (opacity: number) => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -56,8 +54,6 @@ export const LeftToolRail: React.FC<LeftToolRailProps> = ({
   minSize,
   maxSize,
   onBrushSizeChange,
-  brushOpacity,
-  onBrushOpacityChange,
   canUndo,
   canRedo,
   onUndo,
@@ -67,7 +63,7 @@ export const LeftToolRail: React.FC<LeftToolRailProps> = ({
   return (
     <aside
       aria-label="Drawing tools"
-      className="w-15 sm:w-16 shrink-0 bg-[#18181B] border-r border-white/10 flex flex-col items-center justify-between py-2.5 z-20 select-none"
+      className="w-15 sm:w-16 shrink-0 bg-[#18181B] border-r border-white/10 flex flex-col items-center justify-between sm:justify-start sm:gap-3 py-2.5 z-20 select-none"
     >
       {/* Primary Ergonomic Tool Stack */}
       <div className="flex flex-col items-center gap-1 overflow-y-auto studio-scroll px-1.5 w-full">
@@ -94,44 +90,30 @@ export const LeftToolRail: React.FC<LeftToolRailProps> = ({
         })}
       </div>
 
-      {/* Procreate-inspired Quick Thumb Sliders & Thumb Undo/Redo */}
-      <div className="flex flex-col items-center gap-2 pt-2 border-t border-white/10 w-full px-1.5 shrink-0">
+      {/* Quick Brush Size Slider (elevated directly beneath tools) & Mobile Thumb Undo/Redo */}
+      <div className="flex flex-col items-center gap-2 pt-2.5 border-t border-white/10 w-full px-1.5 shrink-0">
         {showSizeSliders && (
-          <div className="hidden sm:flex flex-col items-center gap-2 w-full py-1">
-            <div className="flex flex-col items-center w-full">
-              <span className="text-[10px] font-mono tabular-nums text-[#A8A49B] mb-1">
-                {Math.round(brushSize)}px
-              </span>
-              <input
-                type="range"
-                min={minSize}
-                max={maxSize}
-                step={1}
-                value={brushSize}
-                onChange={(e) => onBrushSizeChange(Number(e.target.value))}
-                aria-label="Quick brush size"
-                className="w-12 h-2 cursor-pointer"
-              />
-            </div>
-            <div className="flex flex-col items-center w-full">
-              <span className="text-[10px] font-mono tabular-nums text-[#A8A49B] mb-1">
-                {Math.round(brushOpacity * 100)}%
-              </span>
-              <input
-                type="range"
-                min={0.1}
-                max={1}
-                step={0.02}
-                value={brushOpacity}
-                onChange={(e) => onBrushOpacityChange(Number(e.target.value))}
-                aria-label="Quick brush opacity"
-                className="w-12 h-2 cursor-pointer"
-              />
-            </div>
+          <div className="hidden sm:flex flex-col items-center w-full py-1">
+            <span className="text-[9px] uppercase tracking-wider text-[#8D8980] leading-none mb-0.5">
+              Size
+            </span>
+            <span className="text-[10px] font-mono tabular-nums text-[#F2D194] mb-1.5">
+              {Math.round(brushSize)}px
+            </span>
+            <input
+              type="range"
+              min={minSize}
+              max={maxSize}
+              step={1}
+              value={brushSize}
+              onChange={(e) => onBrushSizeChange(Number(e.target.value))}
+              aria-label="Quick brush size"
+              className="w-12 h-2 cursor-pointer"
+            />
           </div>
         )}
 
-        {/* Bottom Thumb Undo / Redo for Tablet Left Hand */}
+        {/* Bottom Thumb Undo / Redo for Narrow Screens */}
         <div className="flex flex-col items-center gap-1 sm:hidden">
           <button
             type="button"
